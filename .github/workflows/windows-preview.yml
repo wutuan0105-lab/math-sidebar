@@ -38,6 +38,14 @@ jobs:
       - name: Build Windows x64 application
         working-directory: Windows
         run: npm run package:win
+      - name: Smoke test packaged Windows app
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $env:MATHSIDEBAR_SMOKE = '1'
+          $process = Start-Process -FilePath '.\dist\MathSidebar-win32-x64\MathSidebar.exe' -PassThru
+          if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'Packaged app smoke test timed out' }
+          if ($process.ExitCode -ne 0) { throw "Packaged app exited with code $($process.ExitCode)" }
       - name: Package portable app
         shell: pwsh
         run: Compress-Archive -Path Windows/dist/MathSidebar-win32-x64/* -DestinationPath MathSidebar-Windows-x64.zip
