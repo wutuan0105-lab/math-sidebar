@@ -144,6 +144,12 @@ final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScript
         web.evaluateJavaScript("\(function)(\(arg)[0])")
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let payload = message.body as? [String: String], payload["action"] == "copySymbol", let symbol = payload["value"], !symbol.isEmpty, symbol.count <= 4 {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(symbol, forType: .string)
+            setStatus("setTextStatus", "符号已复制，回到微信按 ⌘V 粘贴。")
+            return
+        }
         guard let action = message.body as? String else { return }
         switch action {
         case "paste":

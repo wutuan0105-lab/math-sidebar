@@ -1,0 +1,48 @@
+name: Windows preview
+on:
+  push:
+    branches: [feature/windows-sidebar]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Windows/package-lock.json
+      - name: Install dependencies
+        working-directory: Windows
+        run: npm ci --no-audit --no-fund
+      - name: Check JavaScript
+        working-directory: Windows
+        run: |
+          node --check main.js
+          node --check preload.js
+      - name: Prepare local web assets
+        working-directory: Windows
+        run: node prepare.js
+      - name: Smoke test on Windows
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $env:MATHSIDEBAR_SMOKE = '1'
+          & .\node_modules\electron\dist\electron.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 application
+        working-directory: Windows
+        run: npm run package:win
+      - name: Package portable app
+        shell: pwsh
+        run: Compress-Archive -Path Windows/dist/MathSidebar-win32-x64/* -DestinationPath MathSidebar-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MathSidebar-Windows-x64
+          path: MathSidebar-Windows-x64.zip
+          if-no-files-found: error
