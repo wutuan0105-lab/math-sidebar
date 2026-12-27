@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MATHSIDEBAR_SMOKE = '1'
-          & .\node_modules\electron\dist\electron.exe .
+          & .\node_modules\.bin\electron.cmd .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows x64 application
         working-directory: Windows
