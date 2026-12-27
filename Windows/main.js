@@ -23,7 +23,8 @@ function smokeLog(message) {
     try { fs.appendFileSync(process.env.MATHSIDEBAR_SMOKE_LOG, `${message}\n`); } catch (_) {}
   }
 }
-if (smokeMode) setTimeout(() => {smokeLog('timed out'); app.exit(1)}, 25000).unref();
+function smokeExit(code) { isQuitting = true; app.exit(code); }
+if (smokeMode) setTimeout(() => {smokeLog('timed out'); smokeExit(1)}, 25000).unref();
 function savePrefs() {
   try { fs.mkdirSync(path.dirname(prefsPath), {recursive:true}); fs.writeFileSync(prefsPath, JSON.stringify(prefs,null,2)); } catch (_) {}
 }
@@ -83,7 +84,7 @@ app.whenReady().then(()=>{
   tray = new Tray(path.join(__dirname,'assets','tray.png'));
   tray.setToolTip('数学侧边栏');refreshMenu();tray.on('click',()=>togglePanel());
   if (smokeMode) {
-    win.webContents.on('did-fail-load', (_event, code, description) => { smokeLog(`load failed: ${code} ${description}`); app.exit(1); });
+    win.webContents.on('did-fail-load', (_event, code, description) => { smokeLog(`load failed: ${code} ${description}`); smokeExit(1); });
     win.webContents.once('did-finish-load', async () => {
       smokeLog('page loaded');
       try {
@@ -105,10 +106,10 @@ app.whenReady().then(()=>{
         })()`);
         if (!result || await clipboard.readText() !== 'ℝ') throw Error('Unexpected smoke result');
         smokeLog('PASS: search, favorites and clipboard');
-        app.exit(0);
+        smokeExit(0);
       } catch (error) {
         smokeLog(`FAIL: ${error?.stack || error}`);
-        app.exit(1);
+        smokeExit(1);
       }
     });
   }
