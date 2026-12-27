@@ -15,6 +15,15 @@ try {
   if (Number.isFinite(saved.yFraction)) prefs.yFraction = Math.max(0, Math.min(1, saved.yFraction));
 } catch (_) {}
 let win, tray, isQuitting = false, edgeStart = 0, edgeArmed = true, positioning = false;
+const smokeMode = process.env.MATHSIDEBAR_SMOKE === '1';
+function smokeLog(message) {
+  if (!smokeMode) return;
+  console.log('SMOKE:', message);
+  if (process.env.MATHSIDEBAR_SMOKE_LOG) {
+    try { fs.appendFileSync(process.env.MATHSIDEBAR_SMOKE_LOG, `${message}\n`); } catch (_) {}
+  }
+}
+if (smokeMode) setTimeout(() => {smokeLog('timed out'); app.exit(1)}, 25000).unref();
 function savePrefs() {
   try { fs.mkdirSync(path.dirname(prefsPath), {recursive:true}); fs.writeFileSync(prefsPath, JSON.stringify(prefs,null,2)); } catch (_) {}
 }
@@ -57,6 +66,7 @@ function checkEdge() {
 }
 function validText(value){return typeof value==='string' && value.length>0 && value.length<=100000}
 app.whenReady().then(()=>{
+  smokeLog('app ready');
   if(!app.requestSingleInstanceLock()){app.quit();return}
   app.on('second-instance',()=>showPanel());
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
@@ -72,8 +82,10 @@ app.whenReady().then(()=>{
   win.on('move',()=>{if(!positioning && win.isVisible()){const b=win.getBounds(),area=screen.getDisplayMatching(b).workArea,span=area.height-b.height;if(span>0){prefs.yFraction=Math.max(0,Math.min(1,(b.y-area.y)/span));savePrefs()}}});
   tray = new Tray(path.join(__dirname,'assets','tray.png'));
   tray.setToolTip('数学侧边栏');refreshMenu();tray.on('click',()=>togglePanel());
-  if (process.env.MATHSIDEBAR_SMOKE === '1') {
+  if (smokeMode) {
+    win.webContents.on('did-fail-load', (_event, code, description) => { smokeLog(`load failed: ${code} ${description}`); app.exit(1); });
     win.webContents.once('did-finish-load', async () => {
+      smokeLog('page loaded');
       try {
         const result = await win.webContents.executeJavaScript(`(async () => {
           document.getElementById('modeText').click();
@@ -92,17 +104,19 @@ app.whenReady().then(()=>{
           return true;
         })()`);
         if (!result || await clipboard.readText() !== 'ℝ') throw Error('Unexpected smoke result');
-        console.log('SMOKE PASS: search, favorites and clipboard');
+        smokeLog('PASS: search, favorites and clipboard');
         app.exit(0);
       } catch (error) {
-        console.error('SMOKE FAIL:', error);
+        smokeLog(`FAIL: ${error?.stack || error}`);
         app.exit(1);
       }
     });
   }
+  smokeLog('loading page');
   win.loadFile(path.join(__dirname,'runtime-resources','index.html'));
   ipcMain.handle('math-action',async(event,action,data)=>{
     if(event.sender!==win.webContents)throw Error('Unknown sender');
+    smokeLog(`action: ${action}`);
     if(action==='paste'){
       const text=await clipboard.readText();return text ? {text} : {message:'剪贴板里没有文字。'};
     }

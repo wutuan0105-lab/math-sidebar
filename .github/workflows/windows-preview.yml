@@ -43,8 +43,12 @@ jobs:
         shell: pwsh
         run: |
           $env:MATHSIDEBAR_SMOKE = '1'
+          $env:MATHSIDEBAR_SMOKE_LOG = Join-Path $env:RUNNER_TEMP 'math-sidebar-packaged-smoke.log'
           $process = Start-Process -FilePath '.\dist\MathSidebar-win32-x64\MathSidebar.exe' -PassThru
-          if (-not $process.WaitForExit(60000)) { $process.Kill(); throw 'Packaged app smoke test timed out' }
+          $completed = $process.WaitForExit(45000)
+          if (-not $completed) { $process.Kill() }
+          if (Test-Path $env:MATHSIDEBAR_SMOKE_LOG) { Get-Content $env:MATHSIDEBAR_SMOKE_LOG }
+          if (-not $completed) { throw 'Packaged app smoke test timed out' }
           if ($process.ExitCode -ne 0) { throw "Packaged app exited with code $($process.ExitCode)" }
       - name: Package portable app
         shell: pwsh
