@@ -1,20 +1,21 @@
 'use strict';
-const {app, BrowserWindow, Tray, Menu, screen, clipboard, ipcMain, nativeImage, session} = require('electron');
+const {app, BrowserWindow, Tray, Menu, screen, clipboard, ClipboardItem, ipcMain, nativeImage, session, globalShortcut} = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const prefsPath = path.join(app.getPath('userData'), 'settings.json');
-const defaults = {side: 'right', delay: 500, edgeEnabled: true, width: 410, height: 700, yFraction: 0};
+const defaults = {side: 'right', delay: 500, edgeEnabled: true, width: 410, height: 700, yFraction: 0, hotKeyEnabled: false};
 let prefs = {...defaults};
 try {
   const saved = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
   if (['left','right'].includes(saved.side)) prefs.side = saved.side;
   if ([200,500,1000].includes(saved.delay)) prefs.delay = saved.delay;
   if (typeof saved.edgeEnabled === 'boolean') prefs.edgeEnabled = saved.edgeEnabled;
+  if (typeof saved.hotKeyEnabled === 'boolean') prefs.hotKeyEnabled = saved.hotKeyEnabled;
   if (Number.isFinite(saved.width)) prefs.width = Math.max(350, Math.min(1200, saved.width));
   if (Number.isFinite(saved.height)) prefs.height = Math.max(480, Math.min(1400, saved.height));
   if (Number.isFinite(saved.yFraction)) prefs.yFraction = Math.max(0, Math.min(1, saved.yFraction));
 } catch (_) {}
-let win, tray, isQuitting = false, edgeStart = 0, edgeArmed = true, positioning = false;
+let win, tray, isQuitting = false, edgeStart = 0, edgeArmed = true, positioning = false, hotKeyAvailable = false, hotKeyFailed = false;
 const smokeMode = process.env.MATHSIDEBAR_SMOKE === '1';
 function smokeLog(message) {
   if (!smokeMode) return;
@@ -42,6 +43,8 @@ function togglePanel() { if (win.isVisible()) {win.hide();edgeArmed=false} else 
 function menu() {
   return Menu.buildFromTemplate([
     {label:'显示 / 隐藏数学侧边栏', click:togglePanel},
+    {label:'启用全局快捷键 Ctrl+Shift+M',type:'checkbox',checked:hotKeyAvailable,click:toggleHotKey},
+    ...(hotKeyFailed ? [{label:'快捷键未能注册，请检查是否被占用',enabled:false}] : []),
     {label:'靠近屏幕边缘时打开', type:'checkbox', checked:prefs.edgeEnabled, click:item=>{prefs.edgeEnabled=item.checked;edgeStart=0;savePrefs();refreshMenu()}},
     {label:'侧边栏位置', submenu:[
       {label:'屏幕左侧',type:'radio',checked:prefs.side==='left',click:()=>setSide('left')},
@@ -56,6 +59,12 @@ function menu() {
 function refreshMenu(){tray.setContextMenu(menu())}
 function setSide(side){prefs.side=side;savePrefs();edgeArmed=false;edgeStart=0;refreshMenu();if(win.isVisible())showPanel(screen.getDisplayMatching(win.getBounds()));}
 function setDelay(delay){prefs.delay=delay;edgeStart=0;savePrefs();refreshMenu()}
+function toggleHotKey(){
+  if(hotKeyAvailable){globalShortcut.unregister('Control+Shift+M');hotKeyAvailable=false;hotKeyFailed=false}
+  else {try {hotKeyAvailable=globalShortcut.register('Control+Shift+M',togglePanel)} catch (_) {hotKeyAvailable=false} hotKeyFailed=!hotKeyAvailable}
+  prefs.hotKeyEnabled=hotKeyAvailable
+  savePrefs();refreshMenu();
+}
 function checkEdge() {
   if (!prefs.edgeEnabled || win.isVisible()) {edgeStart=0;return}
   const point=screen.getCursorScreenPoint(), display=screen.getDisplayNearestPoint(point), b=display.bounds;
@@ -81,6 +90,7 @@ app.whenReady().then(()=>{
   win.on('close',event=>{if(!isQuitting){event.preventDefault();win.hide();edgeArmed=false}});
   win.on('resize',()=>{if(!positioning){const bounds=win.getBounds();prefs.width=bounds.width;prefs.height=bounds.height;savePrefs()}});
   win.on('move',()=>{if(!positioning && win.isVisible()){const b=win.getBounds(),area=screen.getDisplayMatching(b).workArea,span=area.height-b.height;if(span>0){prefs.yFraction=Math.max(0,Math.min(1,(b.y-area.y)/span));savePrefs()}}});
+  if(prefs.hotKeyEnabled) { try { hotKeyAvailable = globalShortcut.register('Control+Shift+M', togglePanel); } catch (_) { hotKeyAvailable = false; } if(!hotKeyAvailable){hotKeyFailed=true;prefs.hotKeyEnabled=false;savePrefs()} }
   tray = new Tray(path.join(__dirname,'assets','tray.png'));
   tray.setToolTip('数学侧边栏');refreshMenu();tray.on('click',()=>togglePanel());
   if (smokeMode) {
@@ -102,10 +112,18 @@ app.whenReady().then(()=>{
           if (!response.message || !response.message.includes('已复制')) throw Error('Copy bridge failed');
           const pasted = await window.mathSidebar.send('paste',null);
           if (pasted.text !== 'ℝ') throw Error('Clipboard roundtrip failed');
+          document.getElementById('modeFormula').click();
+          const originalFormula = field.value;
+          field.value = 'x'.repeat(120); update();
+          await send('copyImage');
+          if (!document.getElementById('status').textContent.includes('未完全显示')) throw Error('Oversized formula was not blocked');
+          field.value = originalFormula; update();
+          await send('copyImage');
+          if (!document.getElementById('status').textContent.includes('已复制公式图片')) throw Error('Formula image copy failed: ' + document.getElementById('status').textContent);
           return true;
         })()`);
-        if (!result || await clipboard.readText() !== 'ℝ') throw Error('Unexpected smoke result');
-        smokeLog('PASS: search, favorites and clipboard');
+        if (!result || !(await clipboard.has('image/png'))) throw Error('Formula image clipboard is empty');
+        smokeLog('PASS: search, favorites, text clipboard and formula image');
         smokeExit(0);
       } catch (error) {
         smokeLog(`FAIL: ${error?.stack || error}`);
@@ -132,10 +150,11 @@ app.whenReady().then(()=>{
       if(x<0||y<0||w<1||h<1||x+w>width||y+h>height)return {message:'请滚动到公式预览完全显示后，再复制。'};
       const image=await win.webContents.capturePage({x,y,width:w,height:h});
       if(image.isEmpty())return {message:'复制图片失败，请重试。'};
-      await clipboard.writeImage(image);return {message:'已复制公式图片，回到微信按 Ctrl+V 粘贴。'};
+      await clipboard.write([new ClipboardItem({'image/png': new Blob([image.toPNG()], {type:'image/png'})})]);return {message:'已复制公式图片，回到微信按 Ctrl+V 粘贴。'};
     }
     throw Error('Unsupported action');
   });
   showPanel(); setInterval(checkEdge,150);
 });
+app.on('will-quit',()=>globalShortcut.unregisterAll());
 app.on('window-all-closed',()=>{});

@@ -1,5 +1,16 @@
 import Cocoa
 import WebKit
+import Carbon
+
+private let mathHotKeySignature: OSType = 0x4D534944
+private func handleCarbonHotKey(_ next: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+    var identifier = EventHotKeyID()
+    let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
+    guard status == noErr, identifier.signature == mathHotKeySignature, identifier.id == 1 else { return OSStatus(eventNotHandledErr) }
+    Unmanaged<Sidebar>.fromOpaque(userData).takeUnretainedValue().toggleFromHotKey()
+    return noErr
+}
 
 final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private var panel: NSPanel!
@@ -15,6 +26,12 @@ final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScript
     private var edgeMenu: NSMenuItem!
     private var sideMenu: NSMenu!
     private var sensitivityMenu: NSMenu!
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandlerRef: EventHandlerRef?
+    private var hotKeyAvailable = false
+    private var hotKeyFailed = false
+    private var hotKeyMenu: NSMenuItem!
+    private var hotKeyNotice: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,6 +51,10 @@ final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScript
         if let root = Bundle.main.resourceURL?.appendingPathComponent("MathKeyboard") {
             web.loadFileURL(root.appendingPathComponent("index.html"), allowingReadAccessTo: root)
         }
+        if UserDefaults.standard.bool(forKey: "hotKeyEnabled") {
+            hotKeyAvailable = registerHotKey()
+            if !hotKeyAvailable { hotKeyFailed = true; UserDefaults.standard.set(false, forKey: "hotKeyEnabled") }
+        }
         makeMenu()
         edgeTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in self?.checkEdge() }
         showPanel()
@@ -46,6 +67,10 @@ final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScript
         let menu = NSMenu()
         let toggle = NSMenuItem(title: "显示 / 隐藏数学侧边栏", action: #selector(togglePanel), keyEquivalent: "")
         toggle.target = self; menu.addItem(toggle)
+        hotKeyMenu = NSMenuItem(title: "启用全局快捷键 ⌃⇧M", action: #selector(toggleHotKey), keyEquivalent: "")
+        hotKeyMenu.target = self; hotKeyMenu.state = hotKeyAvailable ? .on : .off; menu.addItem(hotKeyMenu)
+        hotKeyNotice = NSMenuItem(title: "快捷键未能注册，请检查是否被占用", action: nil, keyEquivalent: "")
+        hotKeyNotice.isEnabled = false; hotKeyNotice.isHidden = !hotKeyFailed; menu.addItem(hotKeyNotice)
         edgeMenu = NSMenuItem(title: "靠近屏幕边缘时打开", action: #selector(toggleEdge), keyEquivalent: "")
         edgeMenu.target = self
         edgeMenu.state = edgeEnabled ? .on : .off
@@ -69,6 +94,35 @@ final class Sidebar: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScript
         let quitItem = NSMenuItem(title: "退出数学侧边栏", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self; menu.addItem(quitItem)
         statusItem.menu = menu
+    }
+
+    private func registerHotKey() -> Bool {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let installed = InstallEventHandler(GetApplicationEventTarget(), handleCarbonHotKey, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandlerRef)
+        guard installed == noErr else { return false }
+        let identifier = EventHotKeyID(signature: mathHotKeySignature, id: 1)
+        let registered = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | shiftKey), identifier, GetApplicationEventTarget(), 0, &hotKeyRef)
+        if registered != noErr, let handler = hotKeyHandlerRef { RemoveEventHandler(handler); hotKeyHandlerRef = nil }
+        return registered == noErr
+    }
+    @objc private func toggleHotKey() {
+        if hotKeyAvailable {
+            if let key = hotKeyRef { UnregisterEventHotKey(key); hotKeyRef = nil }
+            if let handler = hotKeyHandlerRef { RemoveEventHandler(handler); hotKeyHandlerRef = nil }
+            hotKeyAvailable = false
+            hotKeyFailed = false
+        } else {
+            hotKeyAvailable = registerHotKey()
+            hotKeyFailed = !hotKeyAvailable
+        }
+        hotKeyNotice.isHidden = !hotKeyFailed
+        hotKeyMenu.state = hotKeyAvailable ? .on : .off
+        UserDefaults.standard.set(hotKeyAvailable, forKey: "hotKeyEnabled")
+    }
+    func toggleFromHotKey() { togglePanel() }
+    func applicationWillTerminate(_ notification: Notification) {
+        if let key = hotKeyRef { UnregisterEventHotKey(key) }
+        if let handler = hotKeyHandlerRef { RemoveEventHandler(handler) }
     }
 
     private func checkEdge() {

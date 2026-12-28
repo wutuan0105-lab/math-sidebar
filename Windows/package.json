@@ -1,7 +1,7 @@
 {
   "name": "math-sidebar-windows",
   "productName": "MathSidebar",
-  "version": "0.2.0",
+  "version": "1.1.0",
   "description": "A math sidebar for Windows",
   "main": "main.js",
   "author": "MathSidebar contributors",
